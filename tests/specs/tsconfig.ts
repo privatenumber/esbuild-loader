@@ -1,8 +1,10 @@
+import fs from 'fs/promises';
 import path from 'path';
 import { createRequire } from 'node:module';
 import { describe, test, expect } from 'manten';
 import { createFixture } from 'fs-fixture';
 import { execa } from 'execa';
+import webpack5 from 'webpack5';
 import { tsconfigJson } from '../utils.js';
 
 const require = createRequire(import.meta.url);
@@ -442,6 +444,79 @@ describe('tsconfig', () => {
 
 			// Warning so doesn't fail
 			expect(exitCode).toBe(0);
+		});
+
+		test('rebuilds when tsconfig.json changes with filesystem cache', async () => {
+			for (const useTsconfigOption of [false, true]) {
+				await using fixture = await createFixture({
+					src: {
+						'index.tsx': `
+							const h_old = () => 'old';
+							const h_new = () => 'new';
+							console.log(<div />);
+						`,
+					},
+					'tsconfig.json': tsconfigJson({
+						compilerOptions: {
+							jsx: 'react',
+							jsxFactory: 'h_old',
+						},
+					}),
+				});
+
+				const build = () => new Promise<string>((resolve, reject) => {
+					webpack5({
+						mode: 'development',
+						devtool: false,
+						context: fixture.path,
+						entry: './src/index.tsx',
+						resolve: {
+							extensions: ['.tsx', '.ts', '.js'],
+						},
+						output: {
+							path: path.join(fixture.path, 'dist'),
+							filename: 'bundle.js',
+						},
+						cache: {
+							type: 'filesystem',
+							cacheDirectory: path.join(fixture.path, '.cache'),
+						},
+						module: {
+							rules: [{
+								test: /\.tsx$/,
+								loader: esbuildLoader,
+								...(useTsconfigOption && {
+									options: {
+										tsconfig: path.join(fixture.path, 'tsconfig.json'),
+									},
+								}),
+							}],
+						},
+					}, async (error, stats) => {
+						if (error || stats?.hasErrors()) {
+							reject(error ?? new Error(stats?.toString()));
+							return;
+						}
+						resolve(await fixture.readFile('dist/bundle.js', 'utf8'));
+					});
+				});
+
+				expect(await build()).toMatch('h_old("div",');
+
+				const tsconfigPath = path.join(fixture.path, 'tsconfig.json');
+				await fs.writeFile(tsconfigPath, tsconfigJson({
+					compilerOptions: {
+						jsx: 'react',
+						jsxFactory: 'h_new',
+					},
+				}));
+				const future = new Date(Date.now() + 1000);
+				await fs.utimes(tsconfigPath, future, future);
+
+				const code = await build();
+				expect(code).toMatch('h_new("div",');
+				expect(code).not.toMatch('h_old("div",');
+			}
 		});
 	});
 

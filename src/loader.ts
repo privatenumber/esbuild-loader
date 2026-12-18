@@ -1,3 +1,4 @@
+import fs from 'fs';
 import path from 'path';
 import {
 	transform as defaultEsbuildTransform,
@@ -12,7 +13,7 @@ import {
 } from 'get-tsconfig';
 import type { LoaderOptions } from './types.js';
 
-const tsconfigCache = new Map<string, TsConfigResult>();
+const tsconfigCache = new Map<string, TsConfigResult & { mtimeMs: number }>();
 
 const tsExtensionsPattern = /\.(?:[cm]?ts|[tj]sx)$/;
 
@@ -66,12 +67,16 @@ async function ESBuildLoader(
 		 */
 		if (!isDependency && tsconfigPath) {
 			const tsconfigFullPath = path.resolve(tsconfigPath);
+			this.addDependency(tsconfigFullPath);
+
+			const { mtimeMs } = fs.statSync(tsconfigFullPath);
 			const cacheKey = `esbuild-loader:${tsconfigFullPath}`;
 			let tsconfig = tsconfigCache.get(cacheKey);
-			if (!tsconfig) {
+			if (!tsconfig || tsconfig.mtimeMs !== mtimeMs) {
 				tsconfig = {
 					config: parseTsconfig(tsconfigFullPath),
 					path: tsconfigFullPath,
+					mtimeMs,
 				};
 				tsconfigCache.set(cacheKey, tsconfig);
 			}
@@ -97,6 +102,7 @@ async function ESBuildLoader(
 			}
 
 			if (tsconfig) {
+				this.addDependency(tsconfig.path);
 				transformOptions.tsconfigRaw = tsconfig.config as TransformOptions['tsconfigRaw'];
 			}
 		}
